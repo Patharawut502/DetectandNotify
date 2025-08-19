@@ -1,48 +1,57 @@
 import cv2
 from ultralytics import YOLO
+import numpy as np
 from picamera2 import Picamera2
 import time
-import os
-from linebot.v3.messaging import ApiClient, MessagingApi, Configuration, PushMessageRequest, TextMessage
+import requests
 
-# โหลด Token และ User ID จาก environment variables หรือใส่ตรงนี้เลย
-ACCESS_TOKEN = os.getenv('ACCESS_TOKEN')  # หรือใส่เป็น "YOUR_ACCESS_TOKEN"
-LINE_USER_ID = os.getenv('LINE_USER_ID')  # หรือใส่ USER ID ที่จะส่งข้อความหา
+# -----------------------------
+# ตั้งค่า Telegram Bot
+# -----------------------------
+TELEGRAM_TOKEN ="8404379925:AAFVBWEC-ZDJYB-O3d49G-P46pRV4KxarNI"  # <-- ใส่ TOKEN ที่ได้จาก BotFather
+CHAT_ID = "7014013670"            # <-- ใส่ chat_id ของคุณ
 
-# สร้างฟังก์ชันส่งข้อความ LINE
-configuration = Configuration(access_token=ACCESS_TOKEN)
+def send_telegram_message(text):
+    """ส่งข้อความไป Telegram"""
+    url = f"https://api.telegram.org/bot8404379925:AAFVBWEC-ZDJYB-O3d49G-P46pRV4KxarNI/sendMessage"
+    payload = {"chat_id": CHAT_ID, "text": text}
+    requests.post(url, data=payload)
 
-def send_line_message(text):
-    with ApiClient(configuration) as api_client:
-        messaging_api = MessagingApi(api_client)
-        messages = [TextMessage(text=text)]
-        push_request = PushMessageRequest(to=LINE_USER_ID, messages=messages)
-        messaging_api.push_message(push_request)
-
-# โหลดโมเดล YOLOv8
-model = YOLO('best_float32.tflite')
+# -----------------------------
+# โหลดโมเดล YOLO
+# -----------------------------
+model = YOLO("best_float32.tflite")
 names = model.names
 
-# ตั้งค่ากล้อง
+# -----------------------------
+# ตั้งค่า Picamera2
+# -----------------------------
 picam2 = Picamera2()
 picam2.preview_configuration.main.size = (640, 480)
 picam2.preview_configuration.main.format = "RGB888"
 picam2.preview_configuration.align()
 picam2.configure("preview")
 picam2.start()
-time.sleep(2)  # รอให้กล้องพร้อม
+time.sleep(2)  # ให้กล้อง warm up
 
-notified_ids = set()  # เก็บ ID ที่แจ้งเตือนไปแล้ว
-
+# -----------------------------
+# ควบคุมจำนวนเฟรมที่ประมวลผล
+# -----------------------------
 frame_count = 0
-while True:
-    frame = picam2.capture_array()
-    frame = cv2.flip(frame, -1)
-    
-    frame_count += 1
-    if frame_count % 3 != 0:
-        continue
+SKIP_FRAMES = 3   # ✅ ประมวลผลทุกๆ 3 เฟรม
 
+while True:
+    # ดึง frame จากกล้อง
+    frame = picam2.capture_array()
+    frame = cv2.flip(frame, -1)  # พลิกภาพ (ถ้าต้องการ)
+
+    frame_count += 1
+    if frame_count % SKIP_FRAMES != 0:
+        continue  # ⬅️ ข้ามเฟรม
+
+    # -----------------------------
+    # รัน YOLO เมื่อถึงรอบ
+    # -----------------------------
     frame = cv2.resize(frame, (600, 480))
     results = model.track(frame, persist=True, imgsz=240)
 
@@ -55,15 +64,16 @@ while True:
             x1, y1, x2, y2 = box
             label = names[class_id]
 
-            # ถ้าเจอวัวหรือช้าง และยังไม่แจ้งเตือน
-            if label in ['cow', 'elephant'] and track_id not in notified_ids:
-                send_line_message(f"แจ้งเตือน! พบ {label} ID:{track_id}")
-                notified_ids.add(track_id)
-
-            # วาดกรอบและข้อความบนภาพ
+            # วาดกรอบ
             cv2.rectangle(frame, (x1, y1), (x2, y2), (255, 0, 0), 2)
             cv2.putText(frame, f"{label} ID:{track_id}", (x1, y1 - 10),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 255), 2)
+
+            # -----------------------------
+            # ส่ง Notify ไป Telegram (ข้อความ)
+            # -----------------------------
+            message = f"🚨 ตรวจพบ {label} (ID:{track_id}) ที่พิกัด {x1},{y1},{x2},{y2}"
+            send_telegram_message(message)
 
     cv2.imshow("FRAME", frame)
 
